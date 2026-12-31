@@ -23,14 +23,32 @@ class CopyRecordReaderTest {
     }
 
     @Test
-    void wholeJsonModeRetainsPrettyPrintedObjectsAndBracesInsideStrings() throws IOException {
-        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
-                "COPY t FROM 's3://b/k' JSON 'auto'");
-        CopyRecordReader reader = new CopyRecordReader(new ByteArrayInputStream(
-                "{\n\"name\":\"a}b\"\n}\n{\"name\":\"last\"}".getBytes(StandardCharsets.UTF_8)), spec, true);
+    void jsonRecordsRetainPrettyPrintedObjectsAndBracesInsideStrings() throws IOException {
+        CopyRecordReader reader = reader("{\n\"name\":\"a}b\"\n}\n{\"name\":\"last\"}", "JSON 'auto'");
         assertEquals("{\n\"name\":\"a}b\"\n}\n", next(reader));
         assertEquals("{\"name\":\"last\"}\n", next(reader));
         assertEquals(4, reader.recordLine());
+        assertNull(next(reader));
+    }
+
+    @Test
+    void jsonWithMaxErrorRetainsPrettyPrintedAndNestedObjects() throws IOException {
+        CopyRecordReader reader = reader("{\n  \"id\": 1,\n  \"tags\": [\n    {\"a\": {}},\n    {}\n  ]\n}\n",
+                "JSON 'auto' MAXERROR 5");
+        assertEquals("{\n  \"id\": 1,\n  \"tags\": [\n    {\"a\": {}},\n    {}\n  ]\n}\n", next(reader));
+        assertNull(next(reader));
+    }
+
+    @Test
+    void jsonObjectMissingItsClosingBraceDoesNotSwallowTheNextOne() throws IOException {
+        CopyRecordReader reader = reader("{\"id\": 1\n{\"id\": 2,\n{\"id\": 3}\n}\n{\"id\": 4}\n",
+                "JSON 'auto' MAXERROR 5");
+        assertEquals("{\"id\": 1\n", next(reader));
+        assertEquals("{\"id\": 2,\n", next(reader));
+        assertEquals("{\"id\": 3}\n", next(reader));
+        assertEquals(3, reader.recordLine());
+        assertEquals("}\n", next(reader));
+        assertEquals("{\"id\": 4}\n", next(reader));
         assertNull(next(reader));
     }
 

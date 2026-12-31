@@ -5,6 +5,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.PushbackInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.function.IntConsumer;
 
 /** Reads one logical COPY record, retaining CSV newlines inside quoted fields. */
@@ -14,25 +16,19 @@ final class CopyRecordReader {
     private final boolean removeQuotes;
     private final boolean json;
     private final int delimiter;
-    private final boolean jsonLines;
     private long nextLine = 1;
     private long recordLine = 1;
     private boolean afterCarriageReturn;
     private byte[] lastRecord = new byte[0];
 
     CopyRecordReader(InputStream input, CopyStatementParser.S3CopyFrom spec) {
-        this(input, spec, false);
+        this(new PushbackInputStream(input, 1), spec);
     }
 
-    CopyRecordReader(InputStream input, CopyStatementParser.S3CopyFrom spec, boolean wholeJson) {
-        this(new PushbackInputStream(input, 1), spec, wholeJson);
-    }
-
-    CopyRecordReader(PushbackInputStream input, CopyStatementParser.S3CopyFrom spec, boolean wholeJson) {
+    CopyRecordReader(PushbackInputStream input, CopyStatementParser.S3CopyFrom spec) {
         this.input = input;
         csv = spec.csv();
         json = spec.jsonAuto();
-        jsonLines = !wholeJson;
         removeQuotes = spec.transforms().removeQuotes();
         String separator = spec.delimiter() != null ? spec.delimiter() : (csv ? "," : "|");
         delimiter = separator.getBytes(StandardCharsets.UTF_8)[0] & 0xff;
@@ -64,44 +60,55 @@ final class CopyRecordReader {
         ByteArrayOutputStream record = new ByteArrayOutputStream();
         recordLine = nextLine;
         int quote = 0;
-        int depth = 0;
+        Deque<Integer> open = new ArrayDeque<>();
+        int previous = 0; // last JSON byte that was not whitespace
         boolean jsonString = false;
         boolean jsonEscape = false;
         boolean fieldStart = true;
         boolean seen = false;
         int value;
         while ((value = input.read()) != -1) {
-            if (json && !jsonLines && record.size() == 0 && Character.isWhitespace(value)) {
+            if (json && record.size() == 0 && Character.isWhitespace(value)) {
                 trackLine(value);
                 recordLine = nextLine;
                 continue;
             }
+            // JSON allows no object here, so the open one is broken and this brace starts the next record.
+            if (value == '{' && !jsonString && !open.isEmpty() && previous != ':'
+                    && !(open.peek() == '[' && (previous == '[' || previous == ','))) {
+                input.unread(value);
+                return record.toByteArray();
+            }
             seen = true;
             append(record, value, memoryTracker, discardHeader);
             if (json) {
-                if (jsonLines && value == '\n') {
-                    return record.toByteArray();
-                }
-                if (!jsonLines) {
+                if (jsonString) {
+                    // A JSON string cannot hold a raw newline, so the record is broken: end it on this line.
+                    if (value == '\n') {
+                        return record.toByteArray();
+                    }
                     if (jsonEscape) {
                         jsonEscape = false;
-                    } else if (jsonString && value == '\\') {
+                    } else if (value == '\\') {
                         jsonEscape = true;
                     } else if (value == '"') {
-                        jsonString = !jsonString;
-                    } else if (!jsonString) {
-                        if (value == '{' || value == '[') {
-                            depth++;
-                        } else if (value == '}' || value == ']') {
-                            depth--;
-                            if (depth == 0) {
-                                record.write('\n');
-                                return record.toByteArray();
-                            }
-                        } else if (value == '\n' && depth == 0) {
-                            return record.toByteArray();
-                        }
+                        jsonString = false;
                     }
+                } else if (value == '"') {
+                    jsonString = true;
+                } else if (value == '{' || value == '[') {
+                    open.push(value);
+                } else if ((value == '}' || value == ']') && !open.isEmpty()) {
+                    open.pop();
+                    if (open.isEmpty()) {
+                        record.write('\n');
+                        return record.toByteArray();
+                    }
+                } else if (value == '\n' && open.isEmpty()) {
+                    return record.toByteArray();
+                }
+                if (!Character.isWhitespace(value)) {
+                    previous = value;
                 }
                 continue;
             }
