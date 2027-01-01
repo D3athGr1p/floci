@@ -201,7 +201,7 @@ final class CopyBulkLoader {
             this.scales = scales;
             source = CopySourceInputStream.open(new ByteArrayInputStream(data), spec.gzip());
             try {
-                records = new CopyRecordReader(source, spec, !spec.transforms().toleratesErrors());
+                records = new CopyRecordReader(source, spec);
             } catch (RuntimeException exception) {
                 source.close();
                 throw exception;

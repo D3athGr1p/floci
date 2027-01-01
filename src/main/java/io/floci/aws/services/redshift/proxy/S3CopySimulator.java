@@ -701,7 +701,7 @@ public final class S3CopySimulator {
                 } else {
                     // Every object has its own header, as in a parallel load of several files.
                     if (spec.headerLines() > 0) {
-                        new CopyRecordReader(in, spec, false).skipHeaders(spec.headerLines());
+                        new CopyRecordReader(in, spec).skipHeaders(spec.headerLines());
                     }
                     InputStream source = in;
                     if (spec.transforms().any()) {
